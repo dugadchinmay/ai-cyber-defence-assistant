@@ -197,7 +197,7 @@ function History() {
                           <span style={{ color: 'var(--text-secondary)', fontSize: '0.78rem' }}>—</span>
                         )}
                       </td>
-                      <td style={tdStyle}>{new Date(inc.created_at).toLocaleString()}</td>
+                      <td style={tdStyle}>{formatIncidentDate(inc.created_at)}</td>
                       <td style={{ ...tdStyle, maxWidth: '120px', whiteSpace: 'nowrap' }}>
                         <span style={{
                           display: 'inline-block',
@@ -233,6 +233,20 @@ function History() {
               </table>
             </div>
           )}
+
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '0.75rem' }}>
+            <p style={{ margin: 0, color: 'var(--text-secondary)', fontSize: '0.82rem' }}>
+              Showing <b style={{ color: 'var(--text-primary)' }}>{filteredIncidents.length}</b> of <b style={{ color: 'var(--text-primary)' }}>{incidents.length}</b> incidents
+            </p>
+            {(searchText || riskFilter !== 'All' || typeFilter !== 'All' || statusFilter !== 'All') && (
+              <button
+                onClick={() => { setSearchText(''); setRiskFilter('All'); setTypeFilter('All'); setStatusFilter('All') }}
+                style={{ background: 'none', border: '1px solid var(--border-color)', color: 'var(--accent)', borderRadius: '6px', padding: '0.35rem 0.7rem', cursor: 'pointer', fontSize: '0.78rem' }}
+              >
+                Clear filters
+              </button>
+            )}
+          </div>
         </>
       )}
 
@@ -266,6 +280,12 @@ const selectStyle = {
   outline: 'none',
   fontSize: '0.85rem',
   cursor: 'pointer'
+}
+
+function formatIncidentDate(value) {
+  if (!value) return 'No date'
+  const date = new Date(value)
+  return Number.isNaN(date.getTime()) ? 'Invalid Date' : date.toLocaleString()
 }
 
 export default History

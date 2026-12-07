@@ -440,6 +440,7 @@ def get_incidents(db: Session = Depends(get_db), user_email: str = Depends(get_c
             "attack_stage": i.attack_stage,
             "status": i.status or "Detected",
             "assigned_to": i.assigned_to,
+            "created_at": str(i.created_at) if i.created_at else None,
         }
         for i in incidents
     ]
