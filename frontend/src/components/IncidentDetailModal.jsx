@@ -263,7 +263,7 @@ function IncidentDetailModal({ incidentId, onClose }) {
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
             <FiShield style={{ color: 'var(--accent)', fontSize: '1.1rem' }} />
             <span style={{ fontWeight: 600, fontSize: '0.95rem' }}>
-              Incident #{incidentId}
+              Incident #{incident?.display_id || incidentId}
             </span>
             {incident && (
               <>

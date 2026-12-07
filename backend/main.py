@@ -68,6 +68,66 @@ def ensure_incident_schema():
 
 ensure_incident_schema()
 
+
+def ensure_sequential_incident_ids():
+    """Renumber existing incident IDs to 1..N and reset the PostgreSQL sequence."""
+    if engine.dialect.name != "postgresql":
+        return
+
+    with engine.begin() as connection:
+        existing_ids = [row[0] for row in connection.execute(text(
+            "SELECT id FROM incidents ORDER BY created_at ASC NULLS LAST, id ASC"
+        ))]
+        if not existing_ids:
+            connection.execute(text("SELECT setval(pg_get_serial_sequence('incidents', 'id'), 1, false)"))
+            return
+
+        if existing_ids == list(range(1, len(existing_ids) + 1)):
+            connection.execute(text(
+                "SELECT setval(pg_get_serial_sequence('incidents', 'id'), "
+                "COALESCE((SELECT MAX(id) FROM incidents), 1), "
+                "EXISTS (SELECT 1 FROM incidents)"
+                ")"
+            ))
+            return
+
+        table_names = set(inspect(connection).get_table_names())
+        linked_tables = [
+            name for name in ("notifications", "incident_audit", "containment_actions", "incident_feedback")
+            if name in table_names
+        ]
+        mapping = {old_id: new_id for new_id, old_id in enumerate(existing_ids, start=1)}
+
+        for old_id in existing_ids:
+            temporary_id = -old_id
+            for table_name in linked_tables:
+                connection.execute(text(
+                    f"UPDATE {table_name} SET incident_id = :temporary_id WHERE incident_id = :old_id"
+                ), {"temporary_id": temporary_id, "old_id": old_id})
+            connection.execute(text(
+                "UPDATE incidents SET id = :temporary_id WHERE id = :old_id"
+            ), {"temporary_id": temporary_id, "old_id": old_id})
+
+        for old_id, new_id in mapping.items():
+            temporary_id = -old_id
+            connection.execute(text(
+                "UPDATE incidents SET id = :new_id WHERE id = :temporary_id"
+            ), {"new_id": new_id, "temporary_id": temporary_id})
+            for table_name in linked_tables:
+                connection.execute(text(
+                    f"UPDATE {table_name} SET incident_id = :new_id WHERE incident_id = :temporary_id"
+                ), {"new_id": new_id, "temporary_id": temporary_id})
+
+        connection.execute(text(
+            "SELECT setval(pg_get_serial_sequence('incidents', 'id'), "
+            "COALESCE((SELECT MAX(id) FROM incidents), 1), "
+            "EXISTS (SELECT 1 FROM incidents)"
+            ")"
+        ))
+
+
+ensure_sequential_incident_ids()
+
 # ─── Rate limiter (Phase 8) ──────────────────────────────────────────────────
 limiter = Limiter(key_func=get_remote_address)
 
@@ -152,6 +212,17 @@ class ReportScheduleUpdate(BaseModel):
 
 # ─── Helpers ─────────────────────────────────────────────────────────────────
 RISK_ORDER = {"Low": 0, "Medium": 1, "High": 2, "Critical": 3}
+
+
+def get_display_id(db: Session, incident: Incident, user_email: str) -> int:
+    """Return a stable human-facing ID without changing the database primary key."""
+    older_or_equal = db.query(Incident).filter(
+        Incident.user_email == user_email,
+        (Incident.created_at < incident.created_at)
+        | ((Incident.created_at == incident.created_at) & (Incident.id <= incident.id)),
+    ).count()
+    return older_or_equal
+
 
 def sanitize_input(text: str) -> str:
     """Phase 8: Strip HTML/script tags and remove SQL injection patterns."""
@@ -431,6 +502,7 @@ def get_incidents(db: Session = Depends(get_db), user_email: str = Depends(get_c
     return [
         {
             "id": i.id,
+            "display_id": get_display_id(db, i, user_email),
             "attack_type": i.attack_type,
             "risk": i.risk,
             "reason": i.reason,
@@ -455,6 +527,7 @@ def get_incident(incident_id: int, db: Session = Depends(get_db), user_email: st
         raise HTTPException(status_code=404, detail="Incident not found")
     return {
         "id": incident.id,
+        "display_id": get_display_id(db, incident, user_email),
         "input_text": incident.input_text,
         "attack_type": incident.attack_type,
         "risk": incident.risk,
@@ -485,7 +558,7 @@ def download_report(incident_id: int, db: Session = Depends(get_db), user_email:
         raise HTTPException(status_code=404, detail="Incident not found")
 
     incident_dict = {
-        "id": incident.id,
+        "id": get_display_id(db, incident, user_email),
         "attack_type": incident.attack_type,
         "risk": incident.risk,
         "reason": incident.reason,
@@ -1089,7 +1162,7 @@ def export_incidents_csv(db: Session = Depends(get_db), user_email: str = Depend
     writer = csv.writer(buffer)
     writer.writerow(["id", "created_at", "attack_type", "risk", "status", "assigned_to", "mitre_tactic", "reason"])
     for incident in incidents:
-        writer.writerow([incident.id, incident.created_at, incident.attack_type, incident.risk,
+        writer.writerow([get_display_id(db, incident, user_email), incident.created_at, incident.attack_type, incident.risk,
                          incident.status or "Detected", incident.assigned_to, incident.mitre_tactic, incident.reason])
     return StreamingResponse(io.BytesIO(buffer.getvalue().encode("utf-8")), media_type="text/csv",
         headers={"Content-Disposition": "attachment; filename=incidents.csv"})

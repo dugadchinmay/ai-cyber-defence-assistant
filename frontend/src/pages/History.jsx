@@ -159,7 +159,7 @@ function History() {
                         cursor: 'pointer', transition: 'background-color 0.15s'
                       }}
                     >
-                      <td style={tdStyle}>#{inc.id}</td>
+                      <td style={tdStyle}>#{inc.display_id || inc.id}</td>
                       <td style={tdStyle}>
                         <div style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem' }}>
                           <span>{inc.attack_type || 'None'}</span>
