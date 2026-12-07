@@ -78,6 +78,20 @@ function AlertCard({ alert, onDismiss }) {
           {alert.attack_type}
         </span>
         <RiskBadge risk={alert.risk} />
+        {alert.attack_stage && (
+          <span style={{
+            background: 'rgba(168,85,247,0.1)',
+            border: '1px solid rgba(168,85,247,0.35)',
+            color: '#c084fc',
+            padding: '2px 8px',
+            borderRadius: '4px',
+            fontSize: '0.7rem',
+            fontWeight: 600,
+            whiteSpace: 'nowrap'
+          }}>
+            🛡️ {alert.attack_stage}
+          </span>
+        )}
         {alert.mitre_tactic && (
           <span style={{
             background: 'rgba(56, 189, 248, 0.1)',

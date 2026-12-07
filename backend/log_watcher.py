@@ -167,6 +167,10 @@ async def process_log_line(line: str, user_email: str):
             recommended_action=recs[0] if recs else None,
             trigger_phrases=None,
             mitre_tactic=result.get("mitre_tactic"),
+            attack_stage=result.get("attack_stage"),
+            prevention_actions=", ".join(result.get("prevention_actions", [])) or None,
+            containment_actions=", ".join(result.get("containment_actions", [])) or None,
+            recovery_actions=", ".join(result.get("recovery_actions", [])) or None,
             source="watcher",
         )
         db.add(incident)
@@ -203,6 +207,10 @@ async def process_log_line(line: str, user_email: str):
             "recommendations": recs,
             "log_line": line,
             "timestamp": datetime.utcnow().isoformat(),
+            "attack_stage": result.get("attack_stage"),
+            "prevention_actions": result.get("prevention_actions", []),
+            "containment_actions": result.get("containment_actions", []),
+            "recovery_actions": result.get("recovery_actions", []),
         }
         await manager.broadcast(alert_data)
         return alert_data

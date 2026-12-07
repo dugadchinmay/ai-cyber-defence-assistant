@@ -46,7 +46,11 @@ Return ONLY valid JSON with the following schema:
         "Recommendation 3",
         "Recommendation 4"
     ],
-    "trigger_phrases": ["urgent action required", "click here", "verify your account"]
+    "trigger_phrases": ["urgent action required", "click here", "verify your account"],
+    "attack_stage": "Active Attack",
+    "prevention_actions": ["Enforce MFA", "Block suspicious IP ranges", "Review exposed credentials"],
+    "containment_actions": ["Isolate affected systems", "Disable compromised accounts", "Block the malicious source"],
+    "recovery_actions": ["Reset credentials", "Restore from verified backups", "Review logs for persistence"]
 }}
 
 Rules:
@@ -54,6 +58,8 @@ Rules:
 - "recommended_action": one concise primary action for the analyst (e.g. "Block sender IP", "Force password reset", "Report to bank fraud line")
 - "trigger_phrases": list of exact substrings from the input that most strongly indicate the threat. Include only strings that appear verbatim in the input. Maximum 6 phrases.
 - "risk": must be one of: Low, Medium, High, Critical
+- "attack_stage": classify as exactly one of: "Pre-Attack", "Active Attack", "Post-Attack". Use "Pre-Attack" for warnings, reconnaissance, suspicious attempts, or indicators before compromise. Use "Active Attack" when malicious execution or ongoing unauthorized activity is indicated. Use "Post-Attack" for evidence of a completed breach or impact requiring recovery.
+- Give practical, defensive action lists with no destructive or unauthorized commands.
 
 If no threat exists return:
 
@@ -65,7 +71,11 @@ If no threat exists return:
     "reason": "No cyber threat detected.",
     "recommended_action": null,
     "recommendations": [],
-    "trigger_phrases": []
+    "trigger_phrases": [],
+    "attack_stage": null,
+    "prevention_actions": [],
+    "containment_actions": [],
+    "recovery_actions": []
 }}
 
 Input:
@@ -111,6 +121,12 @@ Input:
             # Ensure new fields have defaults if missing from response
             result.setdefault("recommended_action", None)
             result.setdefault("trigger_phrases", [])
+            result.setdefault("mitre_tactic", None)
+            result.setdefault("attack_stage", None)
+            result.setdefault("prevention_actions", [])
+            result.setdefault("containment_actions", [])
+            result.setdefault("recovery_actions", [])
+            result.setdefault("recommendations", [])
             return result
 
         except json.JSONDecodeError as e:
@@ -134,6 +150,11 @@ def _fallback(reason: str) -> dict:
         "recommended_action": None,
         "recommendations": [],
         "trigger_phrases": [],
+        "mitre_tactic": None,
+        "attack_stage": None,
+        "prevention_actions": [],
+        "containment_actions": [],
+        "recovery_actions": []
     }
 
 

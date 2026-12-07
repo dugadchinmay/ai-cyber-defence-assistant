@@ -345,6 +345,20 @@ function Analyze() {
 
               <RiskBadge risk={result.risk} />
               
+              {result.attack_stage && (
+                <span style={{
+                  background: 'rgba(168,85,247,0.1)',
+                  border: '1px solid rgba(168,85,247,0.35)',
+                  color: '#c084fc',
+                  padding: '4px 10px',
+                  borderRadius: '6px',
+                  fontSize: '0.8rem',
+                  fontWeight: 600,
+                }}>
+                  🛡️ {result.attack_stage}
+                </span>
+              )}
+
               {result.mitre_tactic && (
                 <span style={{
                   background: 'rgba(56, 189, 248, 0.1)',
@@ -394,6 +408,17 @@ function Analyze() {
               <li key={i}>{rec}</li>
             ))}
           </ul>
+
+          {/* ============================
+          // Attack Lifecycle Actions
+          // ============================ */}
+          {(result.prevention_actions?.length || result.containment_actions?.length || result.recovery_actions?.length) && (
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: '0.75rem', margin: '1rem 0' }}>
+              <LifecycleCard title="Before attack" color="#22c55e" items={result.prevention_actions} />
+              <LifecycleCard title="During attack" color="#f97316" items={result.containment_actions} />
+              <LifecycleCard title="After attack" color="#38bdf8" items={result.recovery_actions} />
+            </div>
+          )}
 
           <FollowupChat incidentId={result.id} />
         </>
@@ -684,6 +709,24 @@ function SummaryPill({ label, value, color }) {
       >
         {value}
       </p>
+    </div>
+  )
+}
+
+function LifecycleCard({ title, color, items }) {
+  if (!items?.length) return null
+
+  return (
+    <div style={{
+      border: `1px solid ${color}55`,
+      borderRadius: '8px',
+      padding: '0.85rem',
+      background: `${color}0D`,
+    }}>
+      <h4 style={{ margin: '0 0 0.55rem', color, fontSize: '0.85rem' }}>{title}</h4>
+      <ul style={{ margin: 0, paddingLeft: '1.1rem', lineHeight: 1.55, fontSize: '0.78rem' }}>
+        {items.map((item, index) => <li key={index}>{item}</li>)}
+      </ul>
     </div>
   )
 }

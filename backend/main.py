@@ -8,7 +8,10 @@ from sqlalchemy.orm import Session
 from sqlalchemy import func as sqlfunc, cast, Date, inspect, text
 from collections import Counter
 from database import engine, get_db, Base
-from models import Incident, User, Notification, UserSettings, WatcherConfig
+from models import (
+    Incident, User, Notification, UserSettings, WatcherConfig,
+    IncidentAudit, ContainmentAction, IncidentFeedback, ReportSchedule,
+)
 from auth_utils import hash_password, verify_password, create_access_token, get_current_user
 from report_generator import generate_incident_pdf, generate_summary_pdf
 from log_watcher import manager as ws_manager, start_watcher, stop_watcher, get_watcher_status, process_log_line
@@ -16,6 +19,10 @@ from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.util import get_remote_address
 from slowapi.errors import RateLimitExceeded
 from datetime import datetime, timedelta
+import json
+import csv
+import io
+import ipaddress
 import bleach
 import re
 import os
@@ -37,8 +44,16 @@ def ensure_incident_schema():
         "recommended_action": "TEXT",
         "trigger_phrases": "TEXT",
         "mitre_tactic": "VARCHAR",
+        "attack_stage": "VARCHAR",
+        "status": "VARCHAR DEFAULT 'Detected' NOT NULL",
+        "assigned_to": "VARCHAR",
+        "analyst_notes": "TEXT",
+        "enrichment": "TEXT",
         "source": "VARCHAR DEFAULT 'manual' NOT NULL",
         "user_email": "VARCHAR",
+        "prevention_actions": "TEXT",
+        "containment_actions": "TEXT",
+        "recovery_actions": "TEXT",
     }
 
     with engine.begin() as connection:
@@ -111,6 +126,29 @@ class UserSettingsUpdate(BaseModel):
     notify_critical: bool = True
     theme: str = "dark"
     groq_api_key: Optional[str] = None
+
+class IncidentUpdate(BaseModel):
+    status: Optional[str] = None
+    assigned_to: Optional[str] = None
+    analyst_notes: Optional[str] = None
+
+
+class ContainmentRequest(BaseModel):
+    action: str
+    target: Optional[str] = None
+    approved: bool = False
+
+
+class FeedbackRequest(BaseModel):
+    verdict: str
+    comment: Optional[str] = None
+
+
+class ReportScheduleUpdate(BaseModel):
+    enabled: bool = False
+    frequency: str = "Weekly"
+    recipient_email: Optional[EmailStr] = None
+
 
 # ─── Helpers ─────────────────────────────────────────────────────────────────
 RISK_ORDER = {"Low": 0, "Medium": 1, "High": 2, "Critical": 3}
@@ -256,6 +294,10 @@ def analyze(
         recommended_action=result.get("recommended_action"),
         trigger_phrases=trigger_str if trigger_str else None,
         mitre_tactic=result.get("mitre_tactic"),
+        attack_stage=result.get("attack_stage"),
+        prevention_actions=", ".join(result.get("prevention_actions", [])) or None,
+        containment_actions=", ".join(result.get("containment_actions", [])) or None,
+        recovery_actions=", ".join(result.get("recovery_actions", [])) or None,
     )
     db.add(incident)
     db.commit()
@@ -317,6 +359,11 @@ async def analyze_bulk(
             recommendations=", ".join(result["recommendations"]),
             recommended_action=result.get("recommended_action"),
             trigger_phrases=trigger_str if trigger_str else None,
+            mitre_tactic=result.get("mitre_tactic"),
+            attack_stage=result.get("attack_stage"),
+            prevention_actions=", ".join(result.get("prevention_actions", [])) or None,
+            containment_actions=", ".join(result.get("containment_actions", [])) or None,
+            recovery_actions=", ".join(result.get("recovery_actions", [])) or None,
         )
         db.add(incident)
         db.commit()
@@ -389,7 +436,10 @@ def get_incidents(db: Session = Depends(get_db), user_email: str = Depends(get_c
             "reason": i.reason,
             "recommended_action": i.recommended_action,
             "recommendations": i.recommendations.split(", ") if i.recommendations else [],
-            "created_at": str(i.created_at)
+            "mitre_tactic": i.mitre_tactic,
+            "attack_stage": i.attack_stage,
+            "status": i.status or "Detected",
+            "assigned_to": i.assigned_to,
         }
         for i in incidents
     ]
@@ -411,6 +461,16 @@ def get_incident(incident_id: int, db: Session = Depends(get_db), user_email: st
         "recommended_action": incident.recommended_action,
         "recommendations": incident.recommendations.split(", ") if incident.recommendations else [],
         "trigger_phrases": incident.trigger_phrases.split(", ") if incident.trigger_phrases else [],
+        "mitre_tactic": incident.mitre_tactic,
+        "attack_stage": incident.attack_stage,
+        "prevention_actions": incident.prevention_actions.split(", ") if incident.prevention_actions else [],
+        "containment_actions": incident.containment_actions.split(", ") if incident.containment_actions else [],
+        "recovery_actions": incident.recovery_actions.split(", ") if incident.recovery_actions else [],
+        "status": incident.status or "Detected",
+        "assigned_to": incident.assigned_to,
+        "analyst_notes": incident.analyst_notes,
+        "enrichment": json.loads(incident.enrichment) if incident.enrichment else None,
+        "feedback": (lambda feedback: ({"verdict": feedback.verdict, "comment": feedback.comment} if feedback else None))(db.query(IncidentFeedback).filter(IncidentFeedback.incident_id == incident.id).first()),
         "created_at": str(incident.created_at),
     }
 
@@ -862,3 +922,209 @@ def watcher_get_config(
         "scan_interval": cfg.scan_interval,
         "enabled": cfg.enabled,
     }
+
+@app.patch("/incidents/{incident_id}")
+def update_incident(incident_id: int, payload: IncidentUpdate, db: Session = Depends(get_db), user_email: str = Depends(get_current_user)):
+    incident = db.query(Incident).filter(Incident.id == incident_id, Incident.user_email == user_email).first()
+    if not incident:
+        raise HTTPException(status_code=404, detail="Incident not found")
+
+    valid_statuses = {"Detected", "Investigating", "Contained", "Recovered", "Closed"}
+    if payload.status is not None:
+        if payload.status not in valid_statuses:
+            raise HTTPException(status_code=400, detail="Invalid incident status")
+        incident.status = payload.status
+    if payload.assigned_to is not None:
+        incident.assigned_to = payload.assigned_to.strip() or None
+    if payload.analyst_notes is not None:
+        incident.analyst_notes = payload.analyst_notes.strip() or None
+
+    db.add(IncidentAudit(incident_id=incident.id, user_email=user_email,
+        event="Incident updated",
+        details=json.dumps({"status": incident.status, "assigned_to": incident.assigned_to})))
+    db.commit()
+    db.refresh(incident)
+    return {"ok": True, "status": incident.status, "assigned_to": incident.assigned_to}
+
+
+@app.get("/incidents/{incident_id}/timeline")
+def get_incident_timeline(incident_id: int, db: Session = Depends(get_db), user_email: str = Depends(get_current_user)):
+    incident = db.query(Incident).filter(Incident.id == incident_id, Incident.user_email == user_email).first()
+    if not incident:
+        raise HTTPException(status_code=404, detail="Incident not found")
+
+    timeline = [{"event": "Incident detected", "details": incident.attack_type or "Unknown threat", "timestamp": str(incident.created_at)}]
+    audits = db.query(IncidentAudit).filter(IncidentAudit.incident_id == incident_id).order_by(IncidentAudit.created_at.asc()).all()
+    actions = db.query(ContainmentAction).filter(ContainmentAction.incident_id == incident_id).order_by(ContainmentAction.created_at.asc()).all()
+    timeline.extend({"event": audit.event, "details": audit.details, "timestamp": str(audit.created_at)} for audit in audits)
+    timeline.extend({"event": "Containment: " + action.action,
+                    "details": f"Target: {action.target or 'N/A'} | Status: {action.status}",
+                    "timestamp": str(action.created_at)} for action in actions)
+    timeline.sort(key=lambda item: item["timestamp"])
+    return timeline
+
+
+@app.post("/incidents/{incident_id}/containment")
+def containment_action(incident_id: int, payload: ContainmentRequest, db: Session = Depends(get_db), user_email: str = Depends(get_current_user)):
+    incident = db.query(Incident).filter(Incident.id == incident_id, Incident.user_email == user_email).first()
+    if not incident:
+        raise HTTPException(status_code=404, detail="Incident not found")
+    action = payload.action.strip()
+    if not action:
+        raise HTTPException(status_code=400, detail="Containment action is required")
+
+    status = "Approved" if payload.approved else "Pending Approval"
+    record = ContainmentAction(incident_id=incident.id, user_email=user_email, action=action,
+        target=payload.target, status=status, approved=payload.approved,
+        result=("Approved for execution by authorized security controls" if payload.approved
+                else "Awaiting approval; no system action executed"))
+    db.add(record)
+    db.add(IncidentAudit(incident_id=incident.id, user_email=user_email,
+        event="Containment " + status,
+        details=f"{action} | Target: {payload.target or 'N/A'}"))
+    if payload.approved:
+        incident.status = "Contained"
+    db.commit()
+    db.refresh(record)
+    return {"id": record.id, "action": record.action, "target": record.target,
+            "status": record.status, "approved": record.approved, "result": record.result}
+
+
+@app.put("/incidents/{incident_id}/feedback")
+def incident_feedback(incident_id: int, payload: FeedbackRequest, db: Session = Depends(get_db), user_email: str = Depends(get_current_user)):
+    incident = db.query(Incident).filter(Incident.id == incident_id, Incident.user_email == user_email).first()
+    if not incident:
+        raise HTTPException(status_code=404, detail="Incident not found")
+    if payload.verdict not in {"Correct", "Incorrect", "Benign"}:
+        raise HTTPException(status_code=400, detail="Invalid feedback verdict")
+
+    feedback = db.query(IncidentFeedback).filter(IncidentFeedback.incident_id == incident_id).first()
+    if feedback:
+        feedback.verdict = payload.verdict
+        feedback.comment = payload.comment
+    else:
+        db.add(IncidentFeedback(incident_id=incident_id, user_email=user_email,
+                                verdict=payload.verdict, comment=payload.comment))
+    db.add(IncidentAudit(incident_id=incident_id, user_email=user_email,
+        event="Analyst feedback submitted", details=json.dumps({"verdict": payload.verdict})))
+    db.commit()
+    return {"ok": True, "verdict": payload.verdict}
+
+
+@app.post("/incidents/{incident_id}/enrich")
+async def enrich_incident(incident_id: int, db: Session = Depends(get_db), user_email: str = Depends(get_current_user)):
+    incident = db.query(Incident).filter(Incident.id == incident_id, Incident.user_email == user_email).first()
+    if not incident:
+        raise HTTPException(status_code=404, detail="Incident not found")
+
+    text_value = incident.input_text or ""
+    ips = list(dict.fromkeys(re.findall(r"\b(?:\d{1,3}\.){3}\d{1,3}\b", text_value)))
+    urls = list(dict.fromkeys(re.findall(r"https?://[^\s<>\"'\])}]+", text_value, re.I)))
+    hashes = list(dict.fromkeys(re.findall(r"\b(?:[a-fA-F0-9]{32}|[a-fA-F0-9]{40}|[a-fA-F0-9]{64})\b", text_value)))
+
+    ip_items = []
+    vt_key = os.getenv("VIRUSTOTAL_API_KEY", "")
+    abuse_key = os.getenv("ABUSEIPDB_API_KEY", "")
+    if vt_key or abuse_key:
+        import httpx
+        async with httpx.AsyncClient(timeout=8.0) as client:
+            for raw_ip in ips[:10]:
+                try:
+                    parsed = ipaddress.ip_address(raw_ip)
+                    item = {"indicator": raw_ip, "type": "ip",
+                            "classification": "Private/Local" if parsed.is_private else ("Reserved" if parsed.is_reserved else "Public"),
+                            "reputation": "Unknown", "source": "Local analysis"}
+                    if vt_key:
+                        response = await client.get(f"https://www.virustotal.com/api/v3/ip_addresses/{raw_ip}", headers={"x-apikey": vt_key})
+                        if response.status_code == 200:
+                            stats = response.json().get("data", {}).get("attributes", {}).get("last_analysis_stats", {})
+                            malicious, suspicious = stats.get("malicious", 0), stats.get("suspicious", 0)
+                            item.update({"reputation": "Malicious" if malicious else ("Suspicious" if suspicious else "Clean"),
+                                        "source": "VirusTotal", "malicious_votes": malicious})
+                    elif abuse_key:
+                        response = await client.get("https://api.abuseipdb.com/api/v2/check",
+                            headers={"Key": abuse_key, "Accept": "application/json"},
+                            params={"ipAddress": raw_ip, "maxAgeInDays": 90})
+                        if response.status_code == 200:
+                            score = response.json().get("data", {}).get("abuseConfidenceScore", 0)
+                            item.update({"reputation": "Malicious" if score >= 75 else ("Suspicious" if score >= 25 else "Clean"),
+                                        "source": "AbuseIPDB", "abuse_score": score})
+                    ip_items.append(item)
+                except ValueError:
+                    continue
+    else:
+        for raw_ip in ips[:10]:
+            try:
+                parsed = ipaddress.ip_address(raw_ip)
+                ip_items.append({"indicator": raw_ip, "type": "ip",
+                    "classification": "Private/Local" if parsed.is_private else ("Reserved" if parsed.is_reserved else "Public"),
+                    "reputation": "Unknown", "source": "Local analysis"})
+            except ValueError:
+                continue
+
+    enrichment = {"ips": ip_items,
+                  "urls": [{"indicator": url, "type": "url", "reputation": "Unknown", "source": "Local analysis"} for url in urls[:20]],
+                  "hashes": [{"indicator": value, "type": "hash", "reputation": "Unknown", "source": "Local analysis"} for value in hashes[:20]],
+                  "generated_at": datetime.utcnow().isoformat() + "Z"}
+    incident.enrichment = json.dumps(enrichment)
+    db.add(IncidentAudit(incident_id=incident.id, user_email=user_email,
+        event="Threat intelligence enrichment completed",
+        details=f"{len(ip_items)} IPs, {len(urls)} URLs, {len(hashes)} hashes"))
+    db.commit()
+    return enrichment
+
+@app.get("/mitre/coverage")
+def get_mitre_coverage(db: Session = Depends(get_db), user_email: str = Depends(get_current_user)):
+    incidents = db.query(Incident).filter(Incident.user_email == user_email).all()
+    coverage = Counter((incident.mitre_tactic or "Unmapped") for incident in incidents)
+    return {"total_mapped": sum(count for key, count in coverage.items() if key != "Unmapped"),
+            "unmapped": coverage.get("Unmapped", 0), "coverage": dict(coverage.most_common())}
+
+
+@app.get("/reports/incidents.csv")
+def export_incidents_csv(db: Session = Depends(get_db), user_email: str = Depends(get_current_user)):
+    incidents = db.query(Incident).filter(Incident.user_email == user_email).order_by(Incident.created_at.desc()).all()
+    buffer = io.StringIO()
+    writer = csv.writer(buffer)
+    writer.writerow(["id", "created_at", "attack_type", "risk", "status", "assigned_to", "mitre_tactic", "reason"])
+    for incident in incidents:
+        writer.writerow([incident.id, incident.created_at, incident.attack_type, incident.risk,
+                         incident.status or "Detected", incident.assigned_to, incident.mitre_tactic, incident.reason])
+    return StreamingResponse(io.BytesIO(buffer.getvalue().encode("utf-8")), media_type="text/csv",
+        headers={"Content-Disposition": "attachment; filename=incidents.csv"})
+
+
+@app.get("/reports/schedule")
+def get_report_schedule(db: Session = Depends(get_db), user_email: str = Depends(get_current_user)):
+    schedule = db.query(ReportSchedule).filter(ReportSchedule.user_email == user_email).first()
+    if not schedule:
+        return {"enabled": False, "frequency": "Weekly", "recipient_email": None, "last_generated_at": None}
+    return {"enabled": schedule.enabled, "frequency": schedule.frequency,
+            "recipient_email": schedule.recipient_email,
+            "last_generated_at": str(schedule.last_generated_at) if schedule.last_generated_at else None}
+
+
+@app.put("/reports/schedule")
+def update_report_schedule(payload: ReportScheduleUpdate, db: Session = Depends(get_db), user_email: str = Depends(get_current_user)):
+    if payload.frequency not in {"Daily", "Weekly", "Monthly"}:
+        raise HTTPException(status_code=400, detail="Frequency must be Daily, Weekly, or Monthly")
+    schedule = db.query(ReportSchedule).filter(ReportSchedule.user_email == user_email).first()
+    if not schedule:
+        schedule = ReportSchedule(user_email=user_email)
+        db.add(schedule)
+    schedule.enabled = payload.enabled
+    schedule.frequency = payload.frequency
+    schedule.recipient_email = str(payload.recipient_email) if payload.recipient_email else None
+    db.commit()
+    db.refresh(schedule)
+    return {"enabled": schedule.enabled, "frequency": schedule.frequency, "recipient_email": schedule.recipient_email}
+
+@app.get("/feedback/summary")
+def get_feedback_summary(db: Session = Depends(get_db), user_email: str = Depends(get_current_user)):
+    feedback = db.query(IncidentFeedback).join(Incident, IncidentFeedback.incident_id == Incident.id).filter(Incident.user_email == user_email).all()
+    counts = Counter(item.verdict for item in feedback)
+    total = sum(counts.values())
+    accuracy = round((counts.get("Correct", 0) / total * 100), 1) if total else 0
+    return {"total": total, "correct": counts.get("Correct", 0),
+            "incorrect": counts.get("Incorrect", 0), "benign": counts.get("Benign", 0),
+            "reported_accuracy": accuracy}

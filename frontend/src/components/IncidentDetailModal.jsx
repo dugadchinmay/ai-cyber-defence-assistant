@@ -131,6 +131,14 @@ function IncidentDetailModal({ incidentId, onClose }) {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(null)
   const [downloading, setDownloading] = useState(false)
+  const [status, setStatus] = useState('Detected')
+  const [assignedTo, setAssignedTo] = useState('')
+  const [analystNotes, setAnalystNotes] = useState('')
+  const [containmentTarget, setContainmentTarget] = useState('')
+  const [containmentAction, setContainmentAction] = useState('Isolate affected system')
+  const [containmentResult, setContainmentResult] = useState(null)
+  const [feedbackVerdict, setFeedbackVerdict] = useState('')
+  const [feedbackComment, setFeedbackComment] = useState('')
 
   useEffect(() => {
     const handleKey = (e) => { if (e.key === 'Escape') onClose() }
@@ -145,7 +153,15 @@ function IncidentDetailModal({ incidentId, onClose }) {
     axios.get(`${API_BASE}/incidents/${incidentId}`, {
       headers: { Authorization: `Bearer ${token}` }
     })
-      .then((res) => { setIncident(res.data); setLoading(false) })
+      .then((res) => {
+        setIncident(res.data)
+        setStatus(res.data.status || 'Detected')
+        setAssignedTo(res.data.assigned_to || '')
+        setAnalystNotes(res.data.analyst_notes || '')
+        setFeedbackVerdict(res.data.feedback?.verdict || '')
+        setFeedbackComment(res.data.feedback?.comment || '')
+        setLoading(false)
+      })
       .catch(() => { setError('Could not load incident details.'); setLoading(false) })
   }, [incidentId])
 
@@ -170,6 +186,38 @@ function IncidentDetailModal({ incidentId, onClose }) {
       setDownloading(false)
     }
   }, [incidentId])
+
+  const updateIncident = async () => {
+    const token = localStorage.getItem('token')
+    await axios.patch(`${API_BASE}/incidents/${incidentId}`,
+      { status, assigned_to: assignedTo, analyst_notes: analystNotes },
+      { headers: { Authorization: `Bearer ${token}` } })
+    setIncident(prev => ({ ...prev, status, assigned_to: assignedTo, analyst_notes: analystNotes }))
+  }
+
+  const runContainment = async (approved) => {
+    const token = localStorage.getItem('token')
+    const res = await axios.post(`${API_BASE}/incidents/${incidentId}/containment`,
+      { action: containmentAction, target: containmentTarget, approved },
+      { headers: { Authorization: `Bearer ${token}` } })
+    setContainmentResult(res.data)
+    if (approved) setStatus('Contained')
+  }
+
+  const runEnrichment = async () => {
+    const token = localStorage.getItem('token')
+    const res = await axios.post(`${API_BASE}/incidents/${incidentId}/enrich`, {},
+      { headers: { Authorization: `Bearer ${token}` } })
+    setIncident(prev => ({ ...prev, enrichment: res.data }))
+  }
+
+  const submitFeedback = async () => {
+    if (!feedbackVerdict) return
+    const token = localStorage.getItem('token')
+    await axios.put(`${API_BASE}/incidents/${incidentId}/feedback`,
+      { verdict: feedbackVerdict, comment: feedbackComment },
+      { headers: { Authorization: `Bearer ${token}` } })
+  }
 
   const indicators = incident ? extractIndicators(incident.input_text) : {}
   const hasIndicators = indicators.ips?.length || indicators.urls?.length || indicators.emails?.length
@@ -253,6 +301,38 @@ function IncidentDetailModal({ incidentId, onClose }) {
 
           {incident && !loading && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '1.75rem' }}>
+
+              {/* ── Incident response workflow ── */}
+              <div>
+                <SectionLabel>Incident Response</SectionLabel>
+                <div style={{ backgroundColor: 'var(--bg-main)', border: '1px solid var(--border-color)', borderRadius: '8px', padding: '1rem 1.25rem', display: 'grid', gap: '0.85rem' }}>
+                  <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap' }}>
+                    <select value={status} onChange={e => setStatus(e.target.value)} style={{ backgroundColor: 'var(--bg-panel)', color: 'var(--text-primary)', border: '1px solid var(--border-color)', borderRadius: '6px', padding: '0.45rem 0.7rem' }}>
+                      {['Detected', 'Investigating', 'Contained', 'Recovered', 'Closed'].map(value => <option key={value}>{value}</option>)}
+                    </select>
+                    <input value={assignedTo} onChange={e => setAssignedTo(e.target.value)} placeholder="Assigned analyst" style={{ flex: 1, minWidth: '180px', backgroundColor: 'var(--bg-panel)', color: 'var(--text-primary)', border: '1px solid var(--border-color)', borderRadius: '6px', padding: '0.45rem 0.7rem' }} />
+                    <button onClick={updateIncident} style={{ backgroundColor: 'var(--accent)', color: '#fff', border: 'none', borderRadius: '6px', padding: '0.45rem 0.8rem', cursor: 'pointer' }}>Save</button>
+                  </div>
+                  <textarea value={analystNotes} onChange={e => setAnalystNotes(e.target.value)} placeholder="Analyst investigation notes" rows={3} style={{ resize: 'vertical', backgroundColor: 'var(--bg-panel)', color: 'var(--text-primary)', border: '1px solid var(--border-color)', borderRadius: '6px', padding: '0.65rem' }} />
+                  <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap', alignItems: 'center' }}>
+                    <select value={containmentAction} onChange={e => setContainmentAction(e.target.value)} style={{ backgroundColor: 'var(--bg-panel)', color: 'var(--text-primary)', border: '1px solid var(--border-color)', borderRadius: '6px', padding: '0.45rem 0.7rem' }}>
+                      <option>Isolate affected system</option><option>Disable compromised account</option><option>Block malicious IP</option><option>Quarantine malicious file</option>
+                    </select>
+                    <input value={containmentTarget} onChange={e => setContainmentTarget(e.target.value)} placeholder="System, account, IP, or file" style={{ flex: 1, minWidth: '180px', backgroundColor: 'var(--bg-panel)', color: 'var(--text-primary)', border: '1px solid var(--border-color)', borderRadius: '6px', padding: '0.45rem 0.7rem' }} />
+                    <button onClick={() => runContainment(false)} style={{ border: '1px solid #D4A72C', color: '#D4A72C', background: 'transparent', borderRadius: '6px', padding: '0.45rem 0.8rem', cursor: 'pointer' }}>Request approval</button>
+                    <button onClick={() => runContainment(true)} style={{ border: 'none', background: '#dc2626', color: '#fff', borderRadius: '6px', padding: '0.45rem 0.8rem', cursor: 'pointer' }}>Approve</button>
+                  </div>
+                  {containmentResult && <p style={{ margin: 0, fontSize: '0.8rem', color: 'var(--text-secondary)' }}>{containmentResult.status}: {containmentResult.result}</p>}
+                  <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap', alignItems: 'center' }}>
+                    <button onClick={runEnrichment} style={{ background: 'none', border: '1px solid #3B9EFF', color: '#3B9EFF', borderRadius: '6px', padding: '0.45rem 0.8rem', cursor: 'pointer' }}>Enrich indicators</button>
+                    <select value={feedbackVerdict} onChange={e => setFeedbackVerdict(e.target.value)} style={{ backgroundColor: 'var(--bg-panel)', color: 'var(--text-primary)', border: '1px solid var(--border-color)', borderRadius: '6px', padding: '0.45rem 0.7rem' }}>
+                      <option value="">Feedback</option><option>Correct</option><option>Incorrect</option><option>Benign</option>
+                    </select>
+                    <input value={feedbackComment} onChange={e => setFeedbackComment(e.target.value)} placeholder="Optional feedback" style={{ flex: 1, minWidth: '150px', backgroundColor: 'var(--bg-panel)', color: 'var(--text-primary)', border: '1px solid var(--border-color)', borderRadius: '6px', padding: '0.45rem 0.7rem' }} />
+                    <button onClick={submitFeedback} disabled={!feedbackVerdict} style={{ background: 'var(--accent)', color: '#fff', border: 'none', borderRadius: '6px', padding: '0.45rem 0.8rem', cursor: feedbackVerdict ? 'pointer' : 'not-allowed', opacity: feedbackVerdict ? 1 : 0.6 }}>Submit</button>
+                  </div>
+                </div>
+              </div>
 
               {/* ── Phase 2: Recommended Action Banner ── */}
               {incident.recommended_action && (
@@ -357,6 +437,14 @@ function IncidentDetailModal({ incidentId, onClose }) {
                     <div>
                       <p style={{ margin: '0 0 0.4rem', fontSize: '0.75rem', color: 'var(--text-secondary)' }}>Email Addresses</p>
                       {indicators.emails.map((email) => <Chip key={email} label={email} color="#D4A72C" />)}
+                    </div>
+                  )}
+                  {incident.enrichment && (
+                    <div style={{ marginTop: '0.75rem', borderTop: '1px solid var(--border-color)', paddingTop: '0.75rem' }}>
+                      <p style={{ margin: '0 0 0.4rem', fontSize: '0.75rem', color: '#3B9EFF' }}>Threat Intelligence</p>
+                      {incident.enrichment.ips?.map(ip => <Chip key={ip.indicator} label={`${ip.indicator} · ${ip.reputation} · ${ip.source}`} color={ip.reputation === 'Malicious' ? '#ef4444' : ip.reputation === 'Suspicious' ? '#f97316' : '#22c55e'} />)}
+                      {incident.enrichment.urls?.map(url => <Chip key={url.indicator} label={`URL · ${url.indicator}`} color="#3B9EFF" />)}
+                      {incident.enrichment.hashes?.map(hash => <Chip key={hash.indicator} label={`Hash · ${hash.indicator}`} color="#D4A72C" />)}
                     </div>
                   )}
                 </div>

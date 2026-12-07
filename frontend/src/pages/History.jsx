@@ -13,6 +13,7 @@ function History() {
   const [searchText, setSearchText] = useState('')
   const [riskFilter, setRiskFilter] = useState('All')
   const [typeFilter, setTypeFilter] = useState('All')
+  const [statusFilter, setStatusFilter] = useState('All')
 
   const [selectedId, setSelectedId] = useState(null)
 
@@ -47,6 +48,7 @@ function History() {
 
   const riskLevels = ['All', 'Low', 'Medium', 'High', 'Critical']
   const attackTypes = ['All', ...new Set(incidents.map(i => i.attack_type).filter(Boolean))]
+  const statusOptions = ['All', 'Detected', 'Investigating', 'Contained', 'Recovered', 'Closed']
 
   const filteredIncidents = incidents.filter((inc) => {
     const matchesSearch = searchText.trim() === '' ||
@@ -54,7 +56,8 @@ function History() {
       (inc.attack_type && inc.attack_type.toLowerCase().includes(searchText.toLowerCase()))
     const matchesRisk = riskFilter === 'All' || inc.risk === riskFilter
     const matchesType = typeFilter === 'All' || inc.attack_type === typeFilter
-    return matchesSearch && matchesRisk && matchesType
+    const matchesStatus = statusFilter === 'All' || (inc.status || 'Detected') === statusFilter
+    return matchesSearch && matchesRisk && matchesType && matchesStatus
   })
 
   return (
@@ -92,6 +95,11 @@ function History() {
             <select value={typeFilter} onChange={(e) => setTypeFilter(e.target.value)} style={selectStyle}>
               {attackTypes.map((t) => (
                 <option key={t} value={t}>{t === 'All' ? 'All attack types' : t}</option>
+              ))}
+            </select>
+            <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} style={selectStyle}>
+              {statusOptions.map((status) => (
+                <option key={status} value={status}>{status === 'All' ? 'All statuses' : status}</option>
               ))}
             </select>
           </div>
@@ -136,6 +144,7 @@ function History() {
                     <th style={thStyle}>Reason</th>
                     <th style={thStyle}>⚡ Action</th>
                     <th style={thStyle}>Date</th>
+                    <th style={thStyle}>Status</th>
                     <th style={thStyle}>Actions</th>
                   </tr>
                 </thead>
@@ -189,6 +198,22 @@ function History() {
                         )}
                       </td>
                       <td style={tdStyle}>{new Date(inc.created_at).toLocaleString()}</td>
+                      <td style={{ ...tdStyle, maxWidth: '120px', whiteSpace: 'nowrap' }}>
+                        <span style={{
+                          display: 'inline-block',
+                          padding: '0.2rem 0.5rem',
+                          borderRadius: '4px',
+                          fontSize: '0.75rem',
+                          fontWeight: 500,
+                          color: inc.status === 'Closed' ? '#fff' : 'var(--text-primary)',
+                          backgroundColor: inc.status === 'Closed' ? 'var(--status-closed)' : 'var(--status-open)',
+                          textAlign: 'center',
+                          width: '100%',
+                          boxSizing: 'border-box'
+                        }}>
+                          {inc.status}
+                        </span>
+                      </td>
                       <td style={{ ...tdStyle, whiteSpace: 'nowrap' }}>
                         <button
                           onClick={(e) => { e.stopPropagation(); downloadReport(inc.id); }}

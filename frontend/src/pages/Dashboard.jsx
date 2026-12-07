@@ -27,6 +27,9 @@ function Dashboard() {
   const [summaryLoading, setSummaryLoading] = useState(false)
 
   const [incidentsData, setIncidentsData] = useState([])
+  const [mitreCoverage, setMitreCoverage] = useState(null)
+  const [reportSchedule, setReportSchedule] = useState({ enabled: false, frequency: 'Weekly', recipient_email: '' })
+  const [feedbackSummary, setFeedbackSummary] = useState(null)
 
   const fetchDashboard = useCallback((from, to, isInitial = false) => {
     const token = localStorage.getItem('token')
@@ -67,6 +70,21 @@ function Dashboard() {
   useEffect(() => {
     fetchDashboard(fromDate, toDate, true)
   }, []) // eslint-disable-line
+
+  // Load coverage, schedule, and feedback metrics
+  useEffect(() => {
+    const token = localStorage.getItem('token')
+    const headers = { Authorization: `Bearer ${token}` }
+    Promise.all([
+      axios.get(`${API_BASE}/mitre/coverage`, { headers }),
+      axios.get(`${API_BASE}/reports/schedule`, { headers }),
+      axios.get(`${API_BASE}/feedback/summary`, { headers }),
+    ]).then(([coverageRes, scheduleRes, feedbackRes]) => {
+      setMitreCoverage(coverageRes.data)
+      setReportSchedule({ enabled: scheduleRes.data.enabled, frequency: scheduleRes.data.frequency, recipient_email: scheduleRes.data.recipient_email || '' })
+      setFeedbackSummary(feedbackRes.data)
+    }).catch(() => {})
+  }, [])
 
   // Poll watcher status every 10s
   useEffect(() => {
@@ -110,6 +128,25 @@ function Dashboard() {
     } finally {
       setSummaryLoading(false)
     }
+  }
+
+  const saveReportSchedule = async () => {
+    const token = localStorage.getItem('token')
+    await axios.put(`${API_BASE}/reports/schedule`, reportSchedule,
+      { headers: { Authorization: `Bearer ${token}` } })
+  }
+
+  const downloadCsv = async () => {
+    const token = localStorage.getItem('token')
+    const res = await axios.get(`${API_BASE}/reports/incidents.csv`,
+      { headers: { Authorization: `Bearer ${token}` }, responseType: 'blob' })
+    const url = window.URL.createObjectURL(new Blob([res.data]))
+    const link = document.createElement('a')
+    link.href = url
+    link.setAttribute('download', 'incidents.csv')
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
   }
 
   // Compute week-over-week trend for metric cards
@@ -285,6 +322,28 @@ function Dashboard() {
                 <source src="/generate_the_video.mp4" type="video/mp4" />
                 Your browser does not support the video tag.
               </video>
+            </div>
+          </div>
+
+          {/* MITRE Coverage and Report Scheduling */}
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '1rem', marginBottom: '1.5rem' }}>
+            <div style={{ backgroundColor: 'var(--bg-panel)', border: '1px solid var(--border-color)', borderRadius: '8px', padding: '1rem' }}>
+              <h3 style={{ margin: '0 0 0.75rem', fontSize: '0.95rem' }}>MITRE ATT&amp;CK Coverage</h3>
+              <p style={{ margin: '0 0 0.5rem', color: 'var(--text-secondary)', fontSize: '0.82rem' }}>{mitreCoverage ? `${mitreCoverage.total_mapped} mapped · ${mitreCoverage.unmapped} unmapped` : 'Loading coverage…'}</p>
+              {feedbackSummary && <p style={{ margin: '0 0 0.5rem', color: '#22c55e', fontSize: '0.78rem' }}>Analyst feedback: {feedbackSummary.reported_accuracy}% reported accuracy ({feedbackSummary.total} reviews)</p>}
+              {mitreCoverage && Object.entries(mitreCoverage.coverage).slice(0, 6).map(([technique, count]) => (
+                <div key={technique} style={{ display: 'flex', justifyContent: 'space-between', gap: '1rem', fontSize: '0.78rem', padding: '0.25rem 0', color: 'var(--text-primary)' }}><span>{technique}</span><b>{count}</b></div>
+              ))}
+            </div>
+            <div style={{ backgroundColor: 'var(--bg-panel)', border: '1px solid var(--border-color)', borderRadius: '8px', padding: '1rem' }}>
+              <h3 style={{ margin: '0 0 0.75rem', fontSize: '0.95rem' }}>Scheduled Reports</h3>
+              <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+                <label style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.8rem' }}><input type="checkbox" checked={reportSchedule.enabled} onChange={e => setReportSchedule(prev => ({ ...prev, enabled: e.target.checked }))} /> Enabled</label>
+                <select value={reportSchedule.frequency} onChange={e => setReportSchedule(prev => ({ ...prev, frequency: e.target.value }))} style={{ backgroundColor: 'var(--bg-main)', color: 'var(--text-primary)', border: '1px solid var(--border-color)', borderRadius: '6px', padding: '0.35rem' }}><option>Daily</option><option>Weekly</option><option>Monthly</option></select>
+                <input type="email" value={reportSchedule.recipient_email} onChange={e => setReportSchedule(prev => ({ ...prev, recipient_email: e.target.value }))} placeholder="Recipient email" style={{ flex: 1, minWidth: '150px', backgroundColor: 'var(--bg-main)', color: 'var(--text-primary)', border: '1px solid var(--border-color)', borderRadius: '6px', padding: '0.35rem' }} />
+                <button onClick={saveReportSchedule} style={{ background: 'var(--accent)', color: '#fff', border: 'none', borderRadius: '6px', padding: '0.4rem 0.7rem', cursor: 'pointer' }}>Save</button>
+                <button onClick={downloadCsv} style={{ background: 'none', color: 'var(--accent)', border: '1px solid var(--border-color)', borderRadius: '6px', padding: '0.4rem 0.7rem', cursor: 'pointer' }}>CSV</button>
+              </div>
             </div>
           </div>
         </>
